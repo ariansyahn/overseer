@@ -110,14 +110,26 @@ local function documentOf(stdout)
 	return text
 end
 
--- The PR Lens CLI, run by omp itself: omp is a compiled Bun executable, and
+-- The PR Lens CLI, run by omp itself: a compiled omp is a Bun executable, and
 -- BUN_BE_BUN=1 makes it behave as the `bun` CLI, so `omp x --bun <package>`
 -- fetches and runs the CLI without Node.js or a separate Bun. `--bun` ignores
--- the CLI's `#!/usr/bin/env node` shebang.
+-- the CLI's `#!/usr/bin/env node` shebang. An omp installed with `bun install
+-- -g` is a `#!/usr/bin/env bun` script instead, which would take `x --bun` as
+-- its own flags, so then the `bun` beside it (or on PATH) runs the CLI.
+local function cliCommand(omp)
+	local ok, head = pcall(tern.fs.read, omp, 2)
+	if ok and head == "#!" then
+		local bun = directory(omp) .. "/bun"
+		if not tern.fs.exists(bun) then bun = wt.find_executable("bun") end
+		if bun then return { bun, "x", "--bun", CLI }, {} end
+	end
+	return { omp, "x", "--bun", CLI }, { BUN_BE_BUN = "1" }
+end
+
 local function runCli(omp, args, cwd, fn)
-	local argv = { omp, "x", "--bun", CLI }
+	local argv, env = cliCommand(omp)
 	for _, arg in args do table.insert(argv, arg) end
-	wt.spawn(argv, { cwd = cwd, timeout_ms = CLI_TIMEOUT_MS, env = { BUN_BE_BUN = "1" } }, function(result, cx, startErr)
+	wt.spawn(argv, { cwd = cwd, timeout_ms = CLI_TIMEOUT_MS, env = env }, function(result, cx, startErr)
 		if not result then fn(nil, "Could not start the PR Lens CLI: " .. tostring(startErr), cx); return end
 		if result.timed_out then fn(nil, "The PR Lens CLI took longer than 3 minutes", cx); return end
 		fn(result, nil, cx)
