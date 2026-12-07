@@ -2,12 +2,12 @@
 
 <h1><img src="docs/images/logo-640.png" alt="Overseer" width="320"></h1>
 
-**Mission control for parallel agent work.**
+**Mission control for parallel agent work — on GitHub or AntCode, with Linear or Notion tickets.**
 
-[![Release](https://img.shields.io/github/v/release/mmnavarr/overseer?label=release)](https://github.com/mmnavarr/overseer/releases/latest)
-[![License: MIT](https://img.shields.io/github/license/mmnavarr/overseer)](LICENSE)
+[![License: MIT](https://img.shields.io/github/license/ariansyahn/overseer)](LICENSE)
 ![macOS](https://img.shields.io/badge/platform-macOS-lightgrey)
 [![Tern 0.9.15+](https://img.shields.io/badge/Tern-0.9.15%2B-blue)](https://docs.stencil.so/tern/)
+[![Upstream](https://img.shields.io/badge/fork%20of-mmnavarr%2Foverseer-555)](https://github.com/mmnavarr/overseer)
 
 One panel for every branch you have in flight: its worktree, its agents, its pull request and its ticket.<br>
 Click a row and you're in that branch's own workspace.
@@ -18,54 +18,48 @@ Click a row and you're in that branch's own workspace.
 
 ---
 
-Running five agents on five branches means five checkouts, a pile of terminals, and losing track of which agent is stuck waiting for you. Overseer is a [Tern](https://docs.stencil.so/tern/) plugin that keeps them all in one panel.
+This is a fork of [mmnavarr/overseer](https://github.com/mmnavarr/overseer), a [Tern](https://docs.stencil.so/tern/) plugin that keeps your parallel agents, worktrees, PRs and tickets in one panel. The fork adds **AntCode** (Ant Group's GitLab-based code host, `globaltech-code.alipay.com`) and **Notion** tickets, and keeps everything upstream does for GitHub and Linear.
 
-- **One session per worktree.** Each branch gets its own Tern session with its own tabs and agents. Switching is one click.
-- **See every agent at a glance.** Working, waiting for you, finished or failed, right on the row.
-- **Sub-worktrees.** When an agent splits a task into one branch per fix, the fixes nest under the task, and their agents keep each other informed.
-- **PRs and tickets on the row.** GitHub PR state and the Linear ticket, one click away.
-- **Quiet worktrees.** Creation and deletion run through [Worktrunk](https://worktrunk.dev) in the background, hooks and all.
-- **Visualize PR.** Draws a pull request with [PR Lens](https://prlens.dev): architecture, data flow and a walkthrough, for review.
+## What the fork adds
 
-### Works with your agents
-
-| | Any agent CLI | [omp](https://omp.sh) |
+| | GitHub repo | AntCode repo |
 |---|:-:|:-:|
-| Sessions per worktree, status on every row, PRs and tickets | ✓ | ✓ |
-| Overseer's wake-ups and briefs, with agent coordination on | ✓ | ✓ |
-| Agents started from a ticket, Visualize PR, sub-worktrees made by agents | | ✓ |
-| Family news before each prompt, agents messaging each other | | ✓ |
+| Session per worktree, agent status on every row, sub-worktrees, coordination | ✓ | ✓ |
+| PR badge on the row (open · draft · merged · closed) | ✓ `gh` | ✓ AntCode API |
+| **New worktree › Pull request** (pick an open PR, or paste its link) | ✓ | ✓ |
+| **Visualize PR** with [PR Lens](https://prlens.dev) | ✓ | ✓ diff from local git |
+| Ticket link from the branch name (`feature/NPT-123-…`) | Linear | Notion (default), or Linear |
+| Start work from a ticket ("Create an overseer worktree for NPT-123") | ✓ | ✓ the agent reads the Notion ticket |
 
-Claude Code, Codex, Gemini, Aider and others get the panel, their status and Overseer's messages; omp unlocks the rest. Nothing else to install.
+Overseer picks the code host from each project's `origin`, so GitHub projects behave exactly as upstream.
 
 ## Install
 
-Run this in any terminal:
-
 ```sh
-tern plugin install github.com/mmnavarr/overseer
+tern plugin install github.com/ariansyahn/overseer
 ```
 
-That's it. Tern downloads Overseer into its own plugins folder and loads it; no clone, no build. Press <kbd>⌘</kbd><kbd>⌥</kbd><kbd>⇧</kbd><kbd>P</kbd> to open Projects.
+Remove upstream first if you have it: `tern plugin remove overseer`. Press <kbd>⌘</kbd><kbd>⌥</kbd><kbd>⇧</kbd><kbd>P</kbd> to open Projects.
 
-**You'll need** macOS, [Tern](https://docs.stencil.so/tern/) 0.9.15 or later, and [Worktrunk](https://worktrunk.dev) (`brew install worktrunk`; tested with 0.40 and 0.81). These are optional and add features:
+**You'll need** macOS, [Tern](https://docs.stencil.so/tern/) 0.9.15 or later, and [Worktrunk](https://worktrunk.dev) (`brew install worktrunk`; tested with 0.40, 0.81 and 0.83). Then add what your repos use:
 
-| Add | To get |
+| For | Set up |
 |---|---|
-| [GitHub CLI](https://cli.github.com) (`gh`), signed in | PR badges, Visualize PR |
-| [Linear CLI](https://github.com/schpet/linear-cli) (`linear`), signed in | Ticket links |
-| [omp](https://omp.sh) | Ticket agents, Visualize PR, sub-worktrees made by agents, agents messaging each other (Overseer sets up its omp side itself) |
+| AntCode PRs | An AntCode personal access token in `~/.antcode_token` (mode 600). **Settings › Integrations › AntCode › Connect** asks for it in a terminal without echoing it. Read access is enough. |
+| Notion tickets | Nothing. Links use Notion's Unique ID URLs, `notion.so/NPT-123`. |
+| GitHub PRs | [GitHub CLI](https://cli.github.com) (`gh`), signed in |
+| Linear tickets | [Linear CLI](https://github.com/schpet/linear-cli) (`linear`), signed in |
+| Ticket agents, Visualize PR, agent-made sub-worktrees | [omp](https://omp.sh) (Overseer links its omp side itself) |
 
-**Update** with the **Update** button that appears beside the cog in the Projects header when a newer version is out, or with `tern plugin install github.com/mmnavarr/overseer --force`. **Uninstall** with `tern plugin remove overseer` (and `omp plugin uninstall overseer-omp` if you use omp).
+**Update** with the **Update** button beside the cog, or `tern plugin install github.com/ariansyahn/overseer --force`. **Uninstall** with `tern plugin remove overseer` and `omp plugin uninstall overseer-omp`.
 
 ## Use it
 
 1. **Show Projects** with <kbd>⌘</kbd><kbd>⌥</kbd><kbd>⇧</kbd><kbd>P</kbd>.
 2. **Add a repo** with **+** in the panel's header.
 3. **Open a worktree** by clicking its row.
-4. **Start a new one** with **+** next to a project: on a new branch, a branch that already exists (yours, or a teammate's on the remote), or an open pull request.
-5. **Keep your Mac awake** with the coffee button after ↻ in the panel's header: click to toggle **On** / **Off**, or right-click for **While agents work** (uses `caffeinate -i -s`, so lid-closed works while plugged in).
-6. **Right-click** a worktree or project for everything else, and open **Settings** with the cog next to Projects: the Ice Box, whether deleting a worktree also deletes its merged branch, whether rows show their PR number, keeping your Mac awake, each project's base branch, Linear workspace and agent coordination, your GitHub and Linear sign-ins, and the changelog.
+4. **Start a new one** with **+** next to a project: a new branch, an existing branch, or an open pull request (an AntCode `…/pull_requests/2106` link works too).
+5. **Right-click** a worktree or project for everything else. The cog opens **Settings**: per project the base branch, **Ticket links** (Auto · Notion · Linear), the Linear workspace and agent coordination; your AntCode, GitHub and Linear sign-ins; keep-awake; the changelog.
 
 <table>
 <tr>
@@ -75,39 +69,30 @@ That's it. Tern downloads Overseer into its own plugins folder and loads it; no 
 | You see | It means |
 |---|---|
 | ● green | Session open |
-| ● pulsing green · amber · red | Agent working · setup creating the worktree · deleting it |
+| ● pulsing green · amber · red | Agent working · creating the worktree · deleting it |
 | ? in an amber circle | Agent waiting for you |
-| ✓ in a green · ! in a red circle | Agent finished · failed while you were away |
+| ✓ green · ! red | Agent finished · failed while you were away |
 | ○ hollow | No session yet |
 | **✱** amber | Uncommitted changes |
 | **▾ 3** | Three sub-worktrees (click to fold) |
-| **Creating** | Setup running; **Needs you?** if it's asking something |
 | 🧊 | Parked in the Ice Box |
-| PR icon · Linear logo | The branch's PR state (with its number, if turned on in Settings) · its ticket |
+| PR icon · ticket icon | The branch's PR on GitHub or AntCode · its Notion or Linear ticket |
 
 </td>
 </tr>
 </table>
 
-<img src="docs/images/context-menu.png" alt="Right-click menu on a worktree" width="456">
+### Tickets
 
-### Start work from a ticket
+The first uppercase id in a branch name is its ticket: `feature/NPT-60708-hide-dana-plus` → `NPT-60708`.
 
-Ask Tern's assistant:
+- **Auto** (the default): Notion for AntCode projects, Linear for the rest when a Linear workspace is known.
+- **Notion** links to `https://www.notion.so/NPT-60708`. This works for every Notion database whose **ID** property has a prefix. Neptune's `NPT` does.
+- Ask Tern's assistant *"Create an overseer worktree for NPT-60708"*: you get `feature/NPT-60708`, its session, and an omp agent that reads the ticket with its Notion tools and asks questions before it starts.
 
-> Create an overseer worktree for ENG-123
+### Visualize a PR
 
-You get the branch, its session and an omp agent already reading the ticket.
-
-## Sub-worktrees
-
-A task's worktree can own the worktrees of its sub-tasks. Agents create them for you, or use **Create sub-worktree…** or **Move under…** on a worktree's menu. Each has its own session, PR and ticket, folded under the task with **▾ N**.
-
-Turn on **agent coordination** from a project's right-click menu and their agents stay in touch: the task's agent is woken when a sub-task's agent needs an answer, fails or opens a PR, and sub-tasks hear when the task's branch moves. omp agents also hear their family's news before every prompt and can message each other. Messages only inform; they never trigger actions. It's off until you turn it on, per repository.
-
-## Visualize a PR
-
-Right-click a worktree with a pull request → **Visualize PR**. omp draws the PR with [PR Lens](https://prlens.dev) on your Mac and opens the diagrams in a browser tab: an architecture view, a data flow when there's a sequence to follow, and a walkthrough. It's read-only: the agent can't push, comment or edit anything, and nothing is published.
+Right-click a worktree with a pull request → **Visualize PR**. omp draws the PR with PR Lens on your Mac: an architecture view, a data flow when there's a sequence to follow, and a walkthrough. For AntCode, Overseer reads the PR's base and head commits from the API, fetches the two branches from `origin`, and takes the diff from local git. It's read-only: nothing is pushed, commented or published.
 
 ## How it works
 
@@ -118,25 +103,24 @@ flowchart LR
     wt --> trees[("git worktrees")]
     panel -- "one session each" --> sessions["Tern sessions"]
     sessions --> agents["omp · claude · codex · …"]
-    panel -. "PR state" .-> gh["GitHub"]
-    panel -. "tickets" .-> linear["Linear"]
+    panel -. "PR state (gh)" .-> gh["GitHub"]
+    panel -. "PR state (REST, read-only)" .-> antcode["AntCode"]
+    panel -. "ticket links" .-> tickets["Notion · Linear"]
 ```
 
-Worktrunk owns the worktrees, Tern owns the sessions, and Overseer deletes a branch only when you turn on **Delete merged branches** in Settings, and then only a merged one.
+The AntCode token travels only as a request header. It is never passed on a command line, stored in Overseer's settings, or written to its logs.
 
 ## Troubleshooting
 
-- **"Worktrunk (wt) was not found".** Run `brew install worktrunk`. Overseer looks on Tern's PATH, then in `/opt/homebrew/bin`, `/usr/local/bin`, `~/.bun/bin` and `~/.local/bin`.
-- **No PR badges.** Sign in with `gh auth login`. Badges only show for repositories whose `origin` is on GitHub.
-- **No ticket links.** Sign in with `linear auth login`, or pick a workspace for the project in Settings. The branch name needs a ticket ID such as `ENG-123`.
-- **A new worktree says "needs you?".** Setup is asking a question, usually a Worktrunk hook approval. Click the row, or **Answer** on its notification, to answer it.
-- **Agents in a task don't hear from each other.** Turn on **agent coordination** from the project's right-click menu. omp sessions started before Overseer linked its omp side need `/new`.
-- **Anything else.** **Show Overseer's operation log** in the command palette shows what Overseer did and how it ended, newest first, over the tab you're in. If that doesn't explain it, [open an issue](https://github.com/mmnavarr/overseer/issues/new/choose) with your Tern and Worktrunk versions.
+- **No AntCode PR badges.** Check **Settings › Integrations › AntCode**. A missing or expired token shows there; **Connect** replaces it. Badges cover the newest 100 PRs of the repository.
+- **A Notion ticket link opens a "page not found".** That prefix is not a Notion Unique ID prefix, or you can't see the database. Pick **Linear** for the project in Settings.
+- **"Worktrunk (wt) was not found".** Run `brew install worktrunk`.
+- **Anything else.** **Show Overseer's operation log** in the command palette shows what Overseer did and how it ended. [AGENTS.md](AGENTS.md) is the full reference.
 
 ## Contributing
 
-Bug reports and pull requests are welcome. Please [open an issue](https://github.com/mmnavarr/overseer/issues/new/choose) before starting on a feature, so we can check it isn't already there or planned. [CONTRIBUTING.md](CONTRIBUTING.md) covers setup and the checklist; [AGENTS.md](AGENTS.md) is the full reference to how Overseer works.
+Issues and pull requests are welcome on this fork. Changes that are not AntCode- or Notion-specific belong [upstream](https://github.com/mmnavarr/overseer). [CONTRIBUTING.md](CONTRIBUTING.md) has the checklist; [AGENTS.md](AGENTS.md) explains how Overseer works.
 
 ## Credits
 
-Built on [Tern](https://docs.stencil.so/tern/), [Worktrunk](https://worktrunk.dev) and [omp](https://omp.sh). PR icons from [Primer Octicons](https://primer.style/octicons/); Visualize PR draws with [PR Lens](https://prlens.dev); the ticket icon is [Linear's logo mark](https://linear.app/brand), a trademark of Linear Orbit, Inc. See [CHANGELOG.md](CHANGELOG.md) for releases and [LICENSE](LICENSE) (MIT).
+[Overseer](https://github.com/mmnavarr/overseer) by Malcolm Navarro, MIT. Built on [Tern](https://docs.stencil.so/tern/), [Worktrunk](https://worktrunk.dev) and [omp](https://omp.sh). PR icons from [Primer Octicons](https://primer.style/octicons/); Visualize PR draws with [PR Lens](https://prlens.dev); the Linear and Notion marks are trademarks of their owners. See [CHANGELOG.md](CHANGELOG.md) for releases and [LICENSE](LICENSE) (MIT).

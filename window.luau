@@ -330,19 +330,44 @@ local function tabRows(cx, activity)
 	return rows
 end
 
--- The first Linear-style ticket id in a branch name: feature/ENG-123-fix → ENG-123.
--- Uppercase only, so names like chore/stage-1 aren't mistaken for tickets.
-local function ticketOf(branch)
+-- Ticket links, kept in one table: window.luau's top level is near Luau's
+-- limit of 200 locals, and each top-level function takes one.
+local tickets = {}
+
+-- The first ticket id in a branch name: feature/ENG-123-fix → ENG-123,
+-- feature/NPT-60708 → NPT-60708. Uppercase only, so names like chore/stage-1
+-- aren't mistaken for tickets.
+function tickets.of(branch)
 	return branch and string.match(branch, "%f[%w](%u[%u%d]*%-%d+)%f[%W]")
 end
 
--- The worktree's Linear ticket and its link, in the project's workspace or the CLI's.
-local function ticketFor(project, worktree)
-	local workspace = project.linear or linearDefault
-	local id = workspace and not worktree.is_main and ticketOf(worktree.branch)
-	if not id then return nil end
-	return { id = id, url = "https://linear.app/" .. workspace .. "/issue/" .. id }
+-- Which service a project's branches link tickets to: its own choice, else
+-- Notion for an AntCode repository (whose tickets live there), else Linear.
+function tickets.kind(project, entry)
+	if project.tickets == "notion" or project.tickets == "linear" then return project.tickets end
+	return if entry and entry.forge == "antcode" then "notion" else "linear"
 end
+
+-- The worktree's ticket and its link: Notion when the project links tickets
+-- there, else Linear in the project's workspace or the CLI's.
+function tickets.link(project, worktree, entry)
+	if worktree.is_main then return nil end
+	local id = tickets.of(worktree.branch)
+	if not id then return nil end
+	if tickets.kind(project, entry) == "notion" then
+		return { id = id, url = "https://www.notion.so/" .. id, kind = "notion" }
+	end
+	local workspace = project.linear or linearDefault
+	if not workspace then return nil end
+	return { id = id, url = "https://linear.app/" .. workspace .. "/issue/" .. id, kind = "linear" }
+end
+
+-- What a ticket worktree's agent is asked first, by ticket kind.
+tickets.PROMPT = {
+	linear = "Please read ticket %s to understand your task and ask any questions you have before we start",
+	notion = "Please read Notion ticket %s at %s with the Notion tools to understand your task, "
+		.. "and ask any questions you have before we start",
+}
 
 -- Sub-worktrees. A branch's `overseer-parent` link (entry.parents) names a
 -- branch; a worktree's owner is the top of that chain among the project's
@@ -521,7 +546,7 @@ local function model(cx)
 			item.checking = removalChecks[worktree.path] ~= nil
 			item.displayName = names[project.id] and names[project.id][worktree.path]
 			item.pr = not worktree.is_main and worktree.branch and entry.prs and entry.prs[worktree.branch] or nil
-			item.ticket = ticketFor(project, worktree)
+			item.ticket = tickets.link(project, worktree, entry)
 			item.parentLink = worktree.branch and entry.parents and entry.parents[worktree.branch] or nil
 			local session = boundSession(worktree.path, sessions, bindings)
 			item.session, item.tabs = session, session and tabs[tostring(session.id)] or {}
@@ -807,9 +832,9 @@ local function track(project, entry, what, ok, err)
 	end
 end
 
--- Pull request badges are best-effort: without gh, GitHub access, or a GitHub
--- origin they simply don't appear. Stale results stay visible until a lookup
--- succeeds again.
+-- Pull request badges are best-effort: without the forge's CLI, access, or a
+-- recognized origin they simply don't appear. Stale results stay visible until
+-- a lookup succeeds again.
 local function refreshPullRequests(project, entry)
 	local branches = {}
 	for _, tree in entry.worktrees do
@@ -818,13 +843,15 @@ local function refreshPullRequests(project, entry)
 	table.sort(branches)
 	local key = table.concat(branches, "\0")
 	if key == entry.prKey and entry.prAt and tern.now() - entry.prAt < PR_REFRESH_MS then return end
-	local mark = claim(entry, "prLoading", project, "GitHub PR lookup")
+	local mark = claim(entry, "prLoading", project, "PR lookup")
 	if not mark then return end
-	wt.pull_requests(project, branches, function(found, err, cx)
+	wt.pull_requests(project, branches, function(found, err, cx, forge)
 		release(entry, "prLoading", mark)
 		entry.prAt = tern.now()
 		if found then entry.prs, entry.prKey = found, key end
-		track(project, entry, "GitHub PR lookup", found ~= nil, err)
+		-- The forge the lookup used (nil when it failed) picks the ticket service.
+		if forge ~= nil then entry.forge = forge end
+		track(project, entry, "PR lookup", found ~= nil, err)
 		if cx then redraw(cx) end
 		if found and cx then railsAfterPullRequests(cx, project, entry) end
 	end)
@@ -850,6 +877,20 @@ local function refreshLinks(project, entry)
 			end
 		end)
 	end)
+end
+
+-- Linear's workspace is only worth looking up when a project's ticket links
+-- could use it: one that chose Linear, or one without a choice whose forge
+-- isn't known to be AntCode (whose tickets are Notion's).
+function tickets.linearNeeded()
+	for _, project in projects() do
+		if project.tickets == "linear" or project.linear then return true end
+		if project.tickets ~= "notion" then
+			local entry = cache[project.id]
+			if not (entry and entry.forge == "antcode") then return true end
+		end
+	end
+	return false
 end
 
 local function inferLinear()
@@ -935,7 +976,7 @@ end
 -- `done` runs once every worktree listing this call started has finished.
 local function refresh(cx, done)
 	lastRefresh = tern.now()
-	inferLinear()
+	if tickets.linearNeeded() then inferLinear() end
 	local pending = 0
 	for _, project in projects() do
 		local entry = cache[project.id]
@@ -1964,19 +2005,21 @@ local function visualizePr(cx, path)
 	local key = project.id .. "#" .. tostring(pr.number)
 	if diagrams[key] and paneOpen(cx, diagrams[key]) then cx.layout:focus(diagrams[key]); return end
 	local heading = "# PR #" .. tostring(pr.number) .. " · PR Lens\n\n"
+	-- The canvas says which forge serves the pull request it reads.
+	local nothing = "Nothing on " .. (if pr.forge == "antcode" then "AntCode" else "GitHub") .. " changes and nothing is published."
 	local pane, err = cx.canvas:open({
 		title = "PR #" .. tostring(pr.number) .. " · PR Lens",
 		about = "Read-only PR Lens diagrams of pull request #" .. tostring(pr.number) .. " (" .. pr.url
-			.. "), drafted by omp from its diff and drawn on this Mac. Nothing on GitHub changes and nothing is published.",
+			.. "), drafted by omp from its diff and drawn on this Mac. " .. nothing,
 		md = heading .. "Reading the pull request…",
 		how = "tab",
 	})
 	if not pane then report(cx, err or "Could not open a canvas.", "Visualize PR failed"); return end
 	diagrams[key] = pane
-	local ticket = ticketFor(project, worktree)
+	local ticket = tickets.link(project, worktree, entry)
 	visualize.diagrams(project, worktree, pr.number, ticket and ticket.url, function(text, nextCx)
 		if nextCx and nextCx.canvas:get(pane) then
-			setCanvas(nextCx, pane, heading .. text .. "\n\nNothing on GitHub changes and nothing is published.")
+			setCanvas(nextCx, pane, heading .. text .. "\n\n" .. nothing)
 		end
 	end, function(index, failure, nextCx)
 		if not nextCx or not nextCx.canvas:get(pane) then return end
@@ -2384,9 +2427,9 @@ function pickProject(cx)
 end
 
 -- Starts Worktrunk's creation of `job.branch` (from the base, or with
--- `job.source` an existing branch or pull request; see wt.creation_command)
--- in a background tab and records `job` for checkJobs. Returns an error
--- message instead when it cannot start.
+-- `job.source` an existing branch or pull request, whose `job.forge` says
+-- github or antcode; see wt.creation_command) in a background tab and records
+-- `job` for checkJobs. Returns an error message instead when it cannot start.
 local function launchCreation(cx, project, job)
 	for _, other in records("jobs") do
 		if other.project == project.id and other.branch == job.branch then
@@ -2426,9 +2469,12 @@ local function createFromPage(cx, pane, fields)
 	local source = if fields.source == "branch" or fields.source == "pr" then fields.source else nil
 	local pr = if source == "pr" then tonumber(fields.pr) else nil
 	if source == "pr" and not pr then pageError(cx, pane, "Not a pull request number."); return end
+	-- Which forge the pull request lives on; the page knows it from its lookup.
+	local forge = if source == "pr" and (fields.forge == "github" or fields.forge == "antcode") then fields.forge else nil
 	local launchError = launchCreation(cx, project, {
 		branch = fields.branch, displayName = displayName, parent = fields.parent and fields.parentBranch,
-		source = source, pr = pr, track = if source == "branch" and fields.track ~= "" then fields.track else nil,
+		source = source, pr = pr, forge = forge,
+		track = if source == "branch" and fields.track ~= "" then fields.track else nil,
 	})
 	if launchError then pageError(cx, pane, launchError); return end
 	closePage(cx, pane)
@@ -2816,8 +2862,6 @@ local function runUpdate(cx)
 	end
 end
 
-local TICKET_PROMPT = "Please read ticket %s to understand your task and ask any questions you have before we start"
-
 local function projectNames()
 	local names = {}
 	for _, project in projects() do table.insert(names, project.name) end
@@ -2841,25 +2885,30 @@ end
 
 tern.carly.export("ticket_worktree", {
 	sig = "(ticket: string, project: string?) -> {branch: string, project: string, status: string}",
-	doc = "Creates worktree feature/<ticket> (a Linear id such as ENG-123) from the project's base branch. "
-		.. "When its setup succeeds, opens the worktree's session and starts omp there, asked to read the ticket "
-		.. "and come back with questions. project is a project name or path; omitted, the current session's project. "
-		.. "Answers once creation starts; setup runs in a background Create tab. Fails if the branch already exists.",
+	doc = "Creates worktree feature/<ticket> from the project's base branch. A ticket is a Linear id such as "
+		.. "ENG-123, or a Notion id such as NPT-123. When its setup succeeds, opens the worktree's session and "
+		.. "starts omp there, asked to read the ticket and come back with questions. project is a project name or "
+		.. "path; omitted, the current session's project. Answers once creation starts; setup runs in a background "
+		.. "Create tab. Fails if the branch already exists.",
 }, function(ticket, wanted, cx, call)
 	if not localHost(cx) then error("Switch to the local host first.", 0) end
 	if type(ticket) ~= "string" or not string.match(string.upper(ticket), "^%u[%u%d]*%-%d+$") then
-		error("Expected a ticket id such as ENG-123.", 0)
+		error("Expected a ticket id such as ENG-123 or NPT-123.", 0)
 	end
 	ticket = string.upper(ticket)
 	local project, projectError = ticketProject(cx, wanted)
 	if not project then error(projectError, 0) end
 	local branch = "feature/" .. ticket
+	-- A project that links tickets to Notion reads the ticket at its link.
+	local prompt = if tickets.kind(project, cache[project.id]) == "notion"
+		then string.format(tickets.PROMPT.notion, ticket, "https://www.notion.so/" .. ticket)
+		else string.format(tickets.PROMPT.linear, ticket)
 	wt.validate(project, branch, function(ok, err, nextCx)
 		-- Cancelling Carly before validation finishes never starts a creation.
 		if call.cancelled or not nextCx then return end
 		if not ok then call:fail(err); return end
 		local launchError = launchCreation(nextCx, project, {
-			branch = branch, agentPrompt = string.format(TICKET_PROMPT, ticket),
+			branch = branch, agentPrompt = prompt,
 		})
 		if launchError then call:fail(launchError); return end
 		nextCx:toast("info", "Creating worktree", notificationLabel(branch))
@@ -2873,7 +2922,8 @@ tern.carly.export("ticket_worktree", {
 end)
 
 tern.carly.context(function()
-	return "Overseer creates Linear-ticket worktrees with ticket_worktree. " .. projectNames()
+	return "Overseer creates ticket worktrees (Linear ids such as ENG-123, or Notion ids such as NPT-123) "
+		.. "with ticket_worktree. " .. projectNames()
 end)
 
 -- Ticket and pull request links open in a tab of their own.

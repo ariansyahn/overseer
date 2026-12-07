@@ -377,14 +377,16 @@
 [data-role='overseer.worktree']:hover [data-role='overseer.openHint'] {
   opacity: 1;
 }
-/* Linear ticket and GitHub pull request links, together at the row's right end.
-   Icons and colours live in icons.css (generated); both draw at the same 16px. */
+/* Linear and Notion ticket and GitHub pull request links, together at the row's
+   right end. Icons and colours live in icons.css (generated); all draw at the
+   same 16px. */
 [data-role='overseer.links'] {
   flex-shrink: 0;
   align-items: center;
   gap: 6px;
 }
 [data-role='overseer.linear'],
+[data-role='overseer.notion'],
 [data-role='overseer.prDraft'],
 [data-role='overseer.prOpen'],
 [data-role='overseer.prMerged'],

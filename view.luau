@@ -447,29 +447,37 @@ local function worktreeNode(worktree, activePath)
 		table.insert(head, text("open", "Open", "overseer.openHint"))
 	end
 	-- The pull request (its number label, when Settings turns it on, then its
-	-- icon) and the Linear ticket sit together. The icons are plain elements
+	-- icon) and the branch's ticket sit together. The icons are plain elements
 	-- with a click (an HTML button would take Tern's chip look).
 	local links = {}
 	local pr = worktree.pr and PR_STATES[worktree.pr.state]
 	if pr then
+		local forge = if worktree.pr.forge == "antcode" then "AntCode" else "GitHub"
 		local summary = "#" .. tostring(worktree.pr.number) .. " · " .. pr.label
 		local open = "link=" .. worktree.pr.url
 		if worktree.prLabel then
 			table.insert(links, ui.node("badge", {
 				key = "prLabel", role = pr.labelRole, text = "PR#" .. tostring(worktree.pr.number), tone = "accent",
-				title = summary .. " — open on GitHub", actions = { click = open },
+				title = summary .. " — open on " .. forge, actions = { click = open },
 			}))
 		end
 		table.insert(links, ui.el("div", {
-			key = "pr", role = pr.role, title = summary .. " — open on GitHub",
+			key = "pr", role = pr.role, title = summary .. " — open on " .. forge,
 			aria = "Pull request " .. summary, actions = { click = open },
 		}))
 	end
 	if worktree.ticket then
-		table.insert(links, ui.el("div", {
-			key = "linear", role = "overseer.linear", title = worktree.ticket.id .. " — open in Linear",
-			aria = "Linear ticket " .. worktree.ticket.id, actions = { click = "link=" .. worktree.ticket.url },
-		}))
+		if worktree.ticket.kind == "notion" then
+			table.insert(links, ui.el("div", {
+				key = "notion", role = "overseer.notion", title = worktree.ticket.id .. " — open in Notion",
+				aria = "Notion ticket " .. worktree.ticket.id, actions = { click = "link=" .. worktree.ticket.url },
+			}))
+		else
+			table.insert(links, ui.el("div", {
+				key = "linear", role = "overseer.linear", title = worktree.ticket.id .. " — open in Linear",
+				aria = "Linear ticket " .. worktree.ticket.id, actions = { click = "link=" .. worktree.ticket.url },
+			}))
+		end
 	end
 	if #links > 0 then
 		table.insert(head, ui.node("row", { key = "links", role = "overseer.links" }, links))

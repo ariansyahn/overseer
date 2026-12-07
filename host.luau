@@ -13,7 +13,8 @@ require("./settings")
 -- A worktree starts from one of three sources (`state.source`): a new branch
 -- from the project's base, an existing branch (local, or a remote one, read
 -- from local refs without fetching), or an open pull request, whose branch
--- Worktrunk fetches. The last two pick from a list the typed text filters.
+-- Overseer or Worktrunk fetches. The last two pick from a list the typed text
+-- filters. The page checks the forge itself only through those lookups.
 
 local SOURCES = {
 	{ id = "new", label = "New branch" },
@@ -49,7 +50,7 @@ end
 -- on links opened from this block's pane.
 local function tellWindow(state, cx, act, fields)
 	local query = {}
-	for _, key in { "project", "branch", "name", "parent", "parentBranch", "source", "track", "pr" } do
+	for _, key in { "project", "branch", "name", "parent", "parentBranch", "source", "track", "pr", "forge" } do
 		if fields and fields[key] then table.insert(query, key .. "=" .. encode(tostring(fields[key]))) end
 	end
 	local url = "tern-overseer:" .. act .. (if #query > 0 then "?" .. table.concat(query, "&") else "")
@@ -83,10 +84,11 @@ local function age(seconds)
 	return tostring(math.max(1, elapsed // 60)) .. "m"
 end
 
--- "12", "#12", "pr:12" or a pull request's URL.
+-- "12", "#12", "pr:12" or a pull request's URL (GitHub's /pull/, AntCode's
+-- /pull_requests/).
 local function prNumber(text)
 	local digits = string.match(text, "^#?(%d+)$") or string.match(text, "^pr:(%d+)$")
-		or string.match(text, "/pull/(%d+)/?[#?]?.*$")
+		or string.match(text, "/pull/(%d+)/?[#?]?.*$") or string.match(text, "/pull_requests/(%d+)/?[#?]?.*$")
 	return digits and tonumber(digits)
 end
 
@@ -221,7 +223,7 @@ local function submit(state, cx)
 		if not number then fail(state, "Pick a pull request, or type its number.", field); return end
 		state.busy, state.error, state.errorField = "Checking…", nil, nil
 		wt.resolve_pull_request(project, number, function(found, err)
-			settled(found, err, found and { source = "pr", pr = found.number, branch = found.branch })
+			settled(found, err, found and { source = "pr", pr = found.number, branch = found.branch, forge = found.forge })
 		end)
 	end
 end
@@ -272,7 +274,7 @@ local function page(state)
 	local help = ({
 		new = "on a new branch from " .. base .. ".",
 		branch = "on a branch that's already here or on a remote. Overseer doesn't fetch; a remote branch gets a local branch tracking it.",
-		pr = "on an open pull request's branch, a fork's too. Worktrunk fetches it and sets it to track the pull request.",
+		pr = "on an open pull request's branch. Overseer fetches the branch and opens it as a local branch.",
 	})[state.source]
 	help = if state.parent
 		then "Nested under " .. state.parent.label .. ", " .. help

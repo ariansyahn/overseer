@@ -274,6 +274,34 @@ class WorktreeOperationTests(unittest.TestCase):
         self.assertFalse((self.repo / "injected").exists())
         self.assertEqual(len(self.git("worktree", "list", "--porcelain").split("\n\n")), 1)
 
+    def test_antcode_pull_request_fetches_its_branch_and_tracks_it(self):
+        # AntCode has no pull-request refs: the helper fetches the branch into
+        # a remote-tracking ref itself, then opens it tracking that ref.
+        bare = self.root / "origin.git"
+        self.git("init", "--bare", "-b", "master", str(bare))
+        self.git("remote", "add", "origin", str(bare))
+        self.git("push", "origin", "master")
+        branch = "feature/é'$literal;quote"
+        self.git("checkout", "-b", branch)
+        (self.repo / "tracked.txt").write_text("their change\n")
+        self.git("commit", "-am", "their change")
+        self.git("push", "origin", branch)
+        self.git("checkout", "master")
+        self.git("branch", "-D", branch)
+        result = self.operation("antcode-pr", branch, "")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.git("rev-parse", "--abbrev-ref", branch + "@{upstream}"), "origin/" + branch)
+        self.assertEqual(self.git("rev-parse", branch), self.git("rev-parse", "origin/" + branch))
+        self.assertIn("branch refs/heads/" + branch, self.git("worktree", "list", "--porcelain"))
+        self.assertEqual((self.root / "completion.status").read_text(), "0\n")
+
+    def test_antcode_pull_request_mode_refuses_an_injected_branch(self):
+        marker = self.root / "injected"
+        for target in ("$(touch " + str(marker) + ")", "--upload-pack=/bin/false"):
+            result = self.operation("antcode-pr", target, "")
+            self.assertEqual(result.returncode, 64, result.stdout + result.stderr)
+        self.assertFalse(marker.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

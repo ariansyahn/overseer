@@ -138,12 +138,13 @@ local function setCoordination(state, project, on)
 	end)
 end
 
--- The CLIs Overseer reads from. `who` turns the sign-in check's output into
--- who you are, for the row.
+-- The services Overseer reads from. `who` turns the sign-in check's output
+-- into who you are, for the row. A `token` tool has no binary: its token file
+-- and a live call say whether it works.
 local INTEGRATIONS = {
 	{
 		id = "gh", name = "GitHub CLI", binary = "gh", site = "https://cli.github.com",
-		uses = "Pull request badges and Visualize PR.",
+		uses = "Pull request badges and Visualize PR for GitHub repositories.",
 		auth = { "gh", "auth", "status", "--hostname", "github.com" },
 		who = function(output)
 			local account = string.match(output, "account%s+([%w%-_]+)")
@@ -151,8 +152,13 @@ local INTEGRATIONS = {
 		end,
 	},
 	{
+		id = "antcode", name = "AntCode", site = "https://globaltech-code.alipay.com",
+		uses = "Pull request badges and Visualize PR for AntCode repositories.",
+		token = true, connect = "antcode-connect",
+	},
+	{
 		id = "linear", name = "Linear CLI", binary = "linear", site = "https://github.com/schpet/linear-cli",
-		uses = "Ticket links from branches such as feature/ENG-123.",
+		uses = "Ticket links from branches such as feature/ENG-123, for projects that link tickets to Linear.",
 		auth = { "linear", "auth", "whoami" },
 		who = function(output)
 			local workspace = string.match(output, "Workspace:%s*([^\n]-)%s*\n")
@@ -167,17 +173,31 @@ local function hasBrew()
 	return tern.fs.exists("/opt/homebrew/bin/brew") or tern.fs.exists("/usr/local/bin/brew")
 end
 
--- Installed, then signed in. done(status) with "missing", "signed-out" or "connected".
+-- Where the AntCode token lives; the window's PR lookups read it too.
+local function antcodeToken()
+	return (tern.getenv("HOME") or "") .. "/.antcode_token"
+end
+
+-- Set up, then signed in. done(status) with "missing", "unset", "signed-out"
+-- or "connected".
 local function check(state, tool, done)
-	local function missing()
-		state.tools[tool.id] = { status = "missing" }
+	local function settle(status, who)
+		state.tools[tool.id] = { status = status, who = who }
 		render(state)
-		if done then done("missing") end
+		if done then done(status) end
+	end
+	if tool.token then
+		-- No binary to find: the token file and a live call say it works.
+		if not tern.fs.exists(antcodeToken()) then settle("unset"); return end
+		wt.antcode_whoami(function(username)
+			if username then settle("connected", "Signed in as " .. username .. ".") else settle("signed-out") end
+		end)
+		return
 	end
 	local versionArgv = resolve({ tool.binary, "--version" })
-	if not versionArgv then missing(); return end
+	if not versionArgv then settle("missing"); return end
 	run(versionArgv, function(version)
-		if version.status ~= 0 then missing(); return end
+		if version.status ~= 0 then settle("missing"); return end
 		run(resolve(tool.auth) or tool.auth, function(auth)
 			local output = (auth.stdout or "") .. "\n" .. (auth.stderr or "") .. "\n"
 			local status = if auth.status == 0 then "connected" else "signed-out"
@@ -331,6 +351,13 @@ local AWAKE_MODES = {
 	{ id = "on", label = "On" },
 }
 
+-- A project's ticket links; Auto follows its forge (Notion on AntCode).
+local TICKET_MODES = {
+	{ id = "auto", label = "Auto" },
+	{ id = "notion", label = "Notion" },
+	{ id = "linear", label = "Linear" },
+}
+
 local function generalSection()
 	local prefs = Prefs.get()
 	return {
@@ -371,8 +398,14 @@ local function projectCard(state, project)
 				key = "base", value = project.base, options = options, size = "sm",
 				disabled = if branches == nil then "Reading branches…" else nil,
 			})),
+		row("tickets-field", "Ticket links",
+			"Which service a branch's ticket id links to, such as feature/NPT-60708. Auto uses Notion for an AntCode repository and Linear elsewhere.",
+			ui.node("tabs", {
+				key = "tickets", variant = "segmented", items = TICKET_MODES,
+				active = if project.tickets == "notion" or project.tickets == "linear" then project.tickets else "auto",
+			})),
 		row("linear-field", "Linear workspace",
-			"Branches that name a ticket, such as feature/ENG-123, link to it here. Blank uses the Linear CLI's workspace.",
+			"Where Linear ticket links point. Blank uses the Linear CLI's workspace; a project on AntCode links to Notion instead.",
 			input(state, "linear:" .. id, "linear", "acme", "24ch"),
 			{ error = state.linearErrors[id] }),
 		row("coordination-field", "Agent coordination",
@@ -402,6 +435,7 @@ end
 local STATUS = {
 	checking = { text = "Checking…", tone = "muted" },
 	missing = { text = "Not installed", tone = "warning" },
+	unset = { text = "Not set up", tone = "warning" },
 	["signed-out"] = { text = "Not connected", tone = "warning" },
 	connected = { text = "Connected", tone = "success" },
 }
@@ -422,6 +456,8 @@ local function integrationRow(state, tool)
 		if hasBrew() then action(tool.id .. "-install", "Install", "download") else action(tool.id .. "-site", "Get it", "link") end
 	elseif found.status == "signed-out" then
 		action(tool.id .. "-login", "Connect", "key")
+	elseif found.status == "unset" then
+		action(tool.connect, "Connect", "key")
 	end
 	local hint = tool.uses
 	if found.who then hint = hint .. " " .. found.who end
@@ -602,8 +638,14 @@ tern.block.define("settings", {
 					if record.id == project then setCoordination(state, record, ev.value == true) end
 				end
 			end
-		elseif ev.ev == "select" and string.match(id, "%.keepAwake$") and type(ev.item) == "string" then
-			Prefs.setKeepAwake(ev.item)
+		elseif ev.ev == "select" and type(ev.item) == "string" then
+			if string.match(id, "%.keepAwake$") then
+				Prefs.setKeepAwake(ev.item)
+			elseif project and string.match(id, "%.tickets$") then
+				-- Auto stores no choice, so a later forge change follows along.
+				local choice = if ev.item == "notion" or ev.item == "linear" then ev.item else nil
+				updateProject(project, function(record) record.tickets = choice end)
+			end
 		elseif ev.ev == "action" then
 			local act = ev.act or ""
 			local toolId, step = string.match(act, "^(%w+)%-(%w+)$")

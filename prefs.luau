@@ -87,6 +87,15 @@ M.SETUP = {
 	["gh-login"] = { title = "Connect GitHub CLI", command = "gh auth login" },
 	["linear-install"] = { title = "Install Linear CLI", command = "brew install schpet/tap/linear" },
 	["linear-login"] = { title = "Connect Linear CLI", command = "linear auth login" },
+	-- Read hidden (read -s) so the token never shows in the terminal or argv;
+	-- umask 077 makes ~/.antcode_token readable only by you.
+	["antcode-connect"] = {
+		title = "Connect AntCode",
+		command = "umask 077; printf 'AntCode private token (input hidden): '; IFS= read -rs token; printf '\\n'; "
+			.. "if [ -z \"$token\" ]; then echo 'No token entered; nothing written.'; "
+			.. "else printf '%s\\n' \"$token\" > \"$HOME/.antcode_token\" && echo \"Saved $HOME/.antcode_token.\"; fi; "
+			.. "unset token",
+	},
 }
 
 return M

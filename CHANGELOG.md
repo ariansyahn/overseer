@@ -2,6 +2,19 @@
 
 What changed in each Overseer release, newest first. Settings › Help & Diagnostics › Changelog shows the same.
 
+## 2.12.0 (2026-12-07)
+
+### Added
+
+- **AntCode projects.** A project whose `origin` is on `globaltech-git.alipay.com` gets PR badges, **New worktree › Pull request** (pick an open PR, or paste its `…/pull_requests/<n>` link) and **Visualize PR** from AntCode's read-only API and local git. The token lives in `~/.antcode_token` and travels only as a request header
+- **Notion ticket links.** A branch such as `feature/NPT-123-…` links to `https://www.notion.so/NPT-123`. **Ticket links** in each project's settings picks Auto (Notion for AntCode projects, else Linear), Notion or Linear
+- **Settings › Integrations › AntCode** shows whether the token works and whose it is; **Connect** writes it from a hidden prompt in a terminal
+- Carly's `ticket_worktree` takes Notion ids too; the agent reads the Notion ticket before it starts
+
+### Changed
+
+- Updates come from `github.com/ariansyahn/overseer`
+
 ## 2.11.0 (2026-12-02)
 
 ### Added

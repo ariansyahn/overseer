@@ -1,7 +1,10 @@
 -- Read-only discovery uses argv subprocesses; creation and removal run in a terminal.
 local budget = require("./budget")
+local antcode = require("./antcode")
 local M = {}
 local TIMEOUT_MS = 15000
+-- A fetch downloads objects; give it longer than a local Git command.
+local FETCH_TIMEOUT_MS = 120000
 
 local function deferred_error(done, message)
 	budget.later("worktrunk error", 0, function(cx)
@@ -20,12 +23,13 @@ function M.spawn(argv, options, fn)
 	end
 end
 
-local function run(argv, done, cwd)
-	M.spawn(argv, { timeout_ms = TIMEOUT_MS, cwd = cwd }, function(result, cx, err)
+local function run(argv, done, cwd, timeout)
+	local limit = timeout or TIMEOUT_MS
+	M.spawn(argv, { timeout_ms = limit, cwd = cwd }, function(result, cx, err)
 		if not result then
 			done(nil, "Could not start " .. argv[1] .. ": " .. err, cx)
 		elseif result.timed_out then
-			done(nil, "Command timed out after 15 seconds: " .. argv[1], cx)
+			done(nil, "Command timed out after " .. tostring(limit // 1000) .. " seconds: " .. argv[1], cx)
 		else
 			done(result, nil, cx)
 		end
@@ -45,12 +49,12 @@ local function command_error(label, result)
 	return label .. ": " .. detail
 end
 
-local function git(path, args, done)
+local function git(path, args, done, timeout)
 	local argv = { "git", "--no-optional-locks", "-C", path }
 	for _, arg in ipairs(args) do
 		table.insert(argv, arg)
 	end
-	run(argv, done)
+	run(argv, done, nil, timeout)
 end
 
 local function find_executable(name)
@@ -753,15 +757,19 @@ local function operation_command(mode, project, target, option, receipt)
 	return "/bin/bash -c '" .. table.concat(program) .. "'"
 end
 
--- job: {branch, source?, track?, pr?}. No source makes `branch` from the
--- project's base; "branch" opens an existing branch (first making a local
+-- job: {branch, source?, track?, pr?, forge?}. No source makes `branch` from
+-- the project's base; "branch" opens an existing branch (first making a local
 -- branch tracking `track`, a remote branch, when there is one); "pr" opens
--- pull request `pr`, whose branch Worktrunk fetches.
+-- pull request `pr`, whose branch Worktrunk fetches — or, with
+-- `forge = "antcode"`, which Overseer fetches from origin and tracks itself.
 function M.creation_command(project, job, receipt)
 	local invalid = branch_error(job.branch)
 	if invalid then error(invalid, 0) end
 	if job.source == "pr" then
 		if type(job.pr) ~= "number" or job.pr < 1 or job.pr % 1 ~= 0 then error("Not a pull request number.", 0) end
+		if job.forge == "antcode" then
+			return operation_command("antcode-pr", project, job.branch, "", receipt)
+		end
 		return operation_command("pull-request", project, tostring(job.pr), "", receipt)
 	elseif job.source == "branch" then
 		return operation_command("switch", project, job.branch, job.track or "", receipt)
@@ -787,30 +795,132 @@ local function github_repo(url)
 	return owner, name
 end
 
--- done(repo, err, cx, gh): origin's GitHub repository ("owner/name") and the
--- `gh` that reaches it.
-local function github_origin(project, done)
-	local gh = find_executable("gh")
-	if not gh then
-		deferred_error(done, "GitHub CLI (gh) isn't installed. Settings › Integrations sets it up.")
-		return
-	end
+-- Which forge origin belongs to, read once per lookup: "github" for
+-- github.com, "antcode" for the AntCode hosts, nil for anything else.
+-- done({forge?, repo?, path?}, err, cx)
+local function origin(project, done)
 	git(project.path, { "remote", "get-url", "origin" }, function(remote, err, cx)
 		if not remote then done(nil, err, cx); return end
-		local owner, name = github_repo(output_line(remote.stdout))
-		if remote.status ~= 0 or not owner then done(nil, "This project's origin isn't a GitHub repository.", cx); return end
-		done(owner .. "/" .. name, nil, cx, gh)
+		local url = if remote.status == 0 then output_line(remote.stdout) else ""
+		local owner, name = github_repo(url)
+		if owner then
+			done({ forge = "github", repo = owner .. "/" .. name }, nil, cx)
+			return
+		end
+		local path = antcode.parse_origin(url)
+		done({ forge = if path then "antcode" else nil, path = path }, nil, cx)
 	end)
 end
 
--- The repository's open pull requests, newest first (gh's order), at most 100:
+local NOT_A_FORGE = "This project's origin isn't on GitHub or AntCode."
+
+-- A pull request as Overseer lists it, from AntCode's merge request object.
+local function antcode_pr(pr)
+	if type(pr) ~= "table" or type(pr.iid) ~= "number" or type(pr.source_branch) ~= "string" then return nil end
+	return {
+		number = pr.iid, title = if type(pr.title) == "string" then pr.title else "",
+		branch = pr.source_branch, draft = pr.work_in_progress == true, fork = false,
+		author = if type(pr.author) == "table" and type(pr.author.username) == "string" then pr.author.username else nil,
+	}
+end
+
+-- AntCode's opened pull requests, newest first (the API's order isn't sorted).
+local function antcode_choices(project, path, done)
+	antcode.project(path, function(id, err, cx)
+		if not id then done(nil, err, cx); return end
+		antcode.get("/projects/" .. id .. "/merge_requests?state=opened&per_page=100", function(list, listErr, listCx)
+			if listErr then done(nil, listErr, listCx); return end
+			local items = {}
+			for _, pr in (if type(list) == "table" then list else {}) do
+				if type(pr) == "table" and type(pr.iid) == "number" then table.insert(items, pr) end
+			end
+			table.sort(items, function(a, b)
+				local left, right = if type(a.updated_at) == "string" then a.updated_at else "", if type(b.updated_at) == "string" then b.updated_at else ""
+				if left ~= right then return left > right end
+				return a.iid > b.iid
+			end)
+			local prs = {}
+			for _, pr in items do
+				local row = antcode_pr(pr)
+				if row then table.insert(prs, row) end
+			end
+			git_worktrees(project, function(trees, _treesErr, treesCx)
+				local worktrees = {}
+				for _, tree in trees or {} do
+					if tree.branch then worktrees[tree.branch] = tree.path end
+				end
+				done(prs, nil, treesCx, worktrees)
+			end)
+		end)
+	end)
+end
+
+-- GitHub's state names, from AntCode's; a draft is only ever open.
+local function antcode_state(pr)
+	if pr.state == "merged" then return "merged" end
+	if pr.state == "closed" then return "closed" end
+	if pr.work_in_progress == true then return "draft" end
+	return "open"
+end
+
+-- Several pull requests can share a source branch. Prefer an open one;
+-- otherwise the most recently updated, as the GitHub lookup does.
+local function pick_antcode_pr(prs, branch)
+	local best
+	for _, pr in prs do
+		if pr.source_branch == branch and type(pr.iid) == "number" then
+			local open = pr.state == "opened"
+			local bestOpen = best and best.state == "opened"
+			if not best or (open and not bestOpen) or (open == bestOpen and (pr.updated_at or "") > (best.updated_at or "")) then
+				best = pr
+			end
+		end
+	end
+	if not best then return nil end
+	return { number = best.iid, state = antcode_state(best), url = best.web_url, forge = "antcode" }
+end
+
+local function antcode_pull_requests(project, path, branches, done)
+	antcode.project(path, function(id, err, cx)
+		if not id then done(nil, err, cx); return end
+		local root = "/projects/" .. id .. "/merge_requests"
+		-- Both lists: `all` finds merged and closed pull requests, `opened`
+		-- keeps an open one visible when it is not in the newest 100 of `all`.
+		antcode.get(root .. "?state=opened&per_page=100", function(opened, openedErr, openedCx)
+			if openedErr then done(nil, openedErr, openedCx); return end
+			antcode.get(root .. "?state=all&per_page=100", function(all, allErr, allCx)
+				if allErr then done(nil, allErr, allCx); return end
+				local prs = {}
+				local function collect(list)
+					if type(list) ~= "table" then return end
+					for _, pr in list do
+						if type(pr) == "table" and type(pr.iid) == "number" then table.insert(prs, pr) end
+					end
+				end
+				collect(opened)
+				collect(all)
+				local found = {}
+				for _, branch in branches do
+					found[branch] = pick_antcode_pr(prs, branch)
+				end
+				done(found, nil, allCx, "antcode")
+			end)
+		end)
+	end)
+end
+
+-- The repository's open pull requests, newest first, at most 100:
 -- done({{number, title, branch, author, draft, fork, owner}, …}, err, cx,
 -- worktrees = {[branch] = path}). Read-only.
 function M.pull_request_choices(project, done)
-	github_origin(project, function(repo, err, cx, gh)
-		if not repo then done(nil, err, cx); return end
+	origin(project, function(found, err, cx)
+		if not found then done(nil, err, cx); return end
+		if found.forge == "antcode" then antcode_choices(project, found.path, done); return end
+		if found.forge ~= "github" then done(nil, NOT_A_FORGE, cx); return end
+		local gh = find_executable("gh")
+		if not gh then done(nil, "GitHub CLI (gh) isn't installed. Settings › Integrations sets it up.", cx); return end
 		run({
-			gh, "pr", "list", "--repo", repo, "--state", "open", "--limit", "100",
+			gh, "pr", "list", "--repo", found.repo, "--state", "open", "--limit", "100",
 			"--json", "number,title,headRefName,author,isDraft,isCrossRepository,headRepositoryOwner",
 		}, function(result, run_err, list_cx)
 			if not result then done(nil, run_err, list_cx); return end
@@ -872,17 +982,65 @@ local function pull_request_branch(project, pr, done)
 	end)
 end
 
--- What opening pull request `number` makes: done({number, title, branch}, err, cx).
+-- What opening AntCode pull request `number` makes, and the branch its worktree
+-- gets. done({number, title, branch, forge}, err, cx); read-only.
+local function antcode_resolve(project, path, number, done)
+	antcode.project(path, function(id, err, cx)
+		if not id then done(nil, err, cx); return end
+		antcode.get("/projects/" .. id .. "/merge_requests?iid=" .. tostring(number) .. "&state=all", function(list, listErr, listCx)
+			if listErr then done(nil, listErr, listCx); return end
+			local pr
+			for _, candidate in (if type(list) == "table" then list else {}) do
+				if type(candidate) == "table" and candidate.iid == number then
+					pr = candidate
+					break
+				end
+			end
+			if not pr then done(nil, "Couldn't find pull request #" .. tostring(number) .. ".", listCx); return end
+			if pr.state ~= "opened" then
+				done(nil, "Pull request #" .. tostring(number) .. " is " .. (if pr.state == "merged" then "merged" else "closed")
+					.. ". If its branch is still there, open it as an existing branch.", listCx)
+				return
+			end
+			local branch = pr.source_branch
+			if type(branch) ~= "string" or branch == "" then
+				done(nil, "AntCode returned no branch for pull request #" .. tostring(number) .. ".", listCx)
+				return
+			end
+			local invalid = branch_error(branch)
+			if invalid then done(nil, invalid, listCx); return end
+			git_worktrees(project, function(trees, treesErr, treesCx)
+				if not trees then done(nil, treesErr, treesCx); return end
+				for _, tree in trees do
+					if tree.branch == branch then
+						done(nil, "Pull request #" .. tostring(number) .. " is already open at " .. tree.path .. ".", treesCx)
+						return
+					end
+				end
+				done({
+					number = number, title = if type(pr.title) == "string" then pr.title else "",
+					branch = branch, forge = "antcode",
+				}, nil, treesCx)
+			end)
+		end)
+	end)
+end
+
+-- What opening pull request `number` makes: done({number, title, branch, forge}, err, cx).
 -- Only open PRs, and only ones without a worktree yet. Read-only.
 function M.resolve_pull_request(project, number, done)
 	if type(number) ~= "number" or number < 1 or number % 1 ~= 0 then
 		deferred_error(done, "Enter a pull request number, or pick one from the list.")
 		return
 	end
-	github_origin(project, function(repo, err, cx, gh)
-		if not repo then done(nil, err, cx); return end
+	origin(project, function(found, err, cx)
+		if not found then done(nil, err, cx); return end
+		if found.forge == "antcode" then antcode_resolve(project, found.path, number, done); return end
+		if found.forge ~= "github" then done(nil, NOT_A_FORGE, cx); return end
+		local gh = find_executable("gh")
+		if not gh then done(nil, "GitHub CLI (gh) isn't installed. Settings › Integrations sets it up.", cx); return end
 		run({
-			gh, "pr", "view", tostring(number), "--repo", repo,
+			gh, "pr", "view", tostring(number), "--repo", found.repo,
 			"--json", "number,title,state,headRefName,isCrossRepository,headRepositoryOwner",
 		}, function(result, run_err, view_cx)
 			if not result then done(nil, run_err, view_cx); return end
@@ -907,7 +1065,10 @@ function M.resolve_pull_request(project, number, done)
 							return
 						end
 					end
-					done({ number = number, title = if type(pr.title) == "string" then pr.title else "", branch = branch }, nil, trees_cx)
+					done({
+						number = number, title = if type(pr.title) == "string" then pr.title else "",
+						branch = branch, forge = "github",
+					}, nil, trees_cx)
 				end)
 			end)
 		end)
@@ -935,24 +1096,29 @@ local function pick_pr(nodes, branch)
 		elseif best.state == "CLOSED" then "closed"
 		elseif best.isDraft then "draft"
 		else "open"
-	return { number = best.number, state = state, url = best.url }
+	return { number = best.number, state = state, url = best.url, forge = "github" }
 end
 
 -- Looks up the pull request for each branch with one GitHub GraphQL request,
 -- through the user's authenticated `gh`. Matches by head branch name, so PRs
--- whose branch was deleted after merging are still found.
--- done(map of branch -> { number, state = draft|open|merged|closed, url }, err, cx)
--- An empty map means "nothing to show" (no branches or not a GitHub repository).
+-- whose branch was deleted after merging are still found. An AntCode origin
+-- uses its own two lists instead.
+-- done(map of branch -> { number, state = draft|open|merged|closed, url, forge },
+-- err, cx, forge). An empty map means "nothing to show" (no branches, or an
+-- origin that is neither GitHub nor AntCode, whose forge is then nil).
 function M.pull_requests(project, branches, done)
-	local gh = find_executable("gh")
-	if not gh then
-		deferred_error(done, "GitHub CLI (gh) was not found")
-		return
-	end
-	git(project.path, { "remote", "get-url", "origin" }, function(remote, err, cx)
-		if not remote then done(nil, err, cx); return end
-		local owner, name = github_repo(output_line(remote.stdout))
-		if remote.status ~= 0 or not owner or #branches == 0 then done({}, nil, cx); return end
+	origin(project, function(found, err, cx)
+		if not found then done(nil, err, cx); return end
+		if found.forge == "antcode" then
+			if #branches == 0 then done({}, nil, cx, "antcode"); return end
+			antcode_pull_requests(project, found.path, branches, done)
+			return
+		end
+		if found.forge ~= "github" then done({}, nil, cx, nil); return end
+		local gh = find_executable("gh")
+		if not gh then done(nil, "GitHub CLI (gh) was not found", cx); return end
+		if #branches == 0 then done({}, nil, cx, "github"); return end
+		local owner, name = string.match(found.repo, "^([^/]+)/(.+)$")
 		local declarations, fields = {}, {}
 		local argv = { gh, "api", "graphql" }
 		for index, branch in ipairs(branches) do
@@ -972,12 +1138,12 @@ function M.pull_requests(project, branches, done)
 				done(nil, "GitHub returned an unexpected response", next_cx)
 				return
 			end
-			local found = {}
+			local badges = {}
 			for index, branch in ipairs(branches) do
 				local hits = value.data["b" .. index]
-				found[branch] = pick_pr(type(hits) == "table" and hits.nodes or nil, branch)
+				badges[branch] = pick_pr(type(hits) == "table" and hits.nodes or nil, branch)
 			end
-			done(found, nil, next_cx)
+			done(badges, nil, next_cx, "github")
 		end)
 	end)
 end
@@ -986,20 +1152,138 @@ M.find_executable = find_executable
 
 local SNAPSHOT_FIELDS = "number,title,body,url,state,baseRefName,baseRefOid,headRefName,headRefOid,author,files"
 
--- Reads one pull request's metadata straight from GitHub (so merged PRs whose
--- branch was deleted still work). Read-only. done(meta with .repo = "owner/name", err, cx)
-function M.pull_request_meta(project, number, done)
-	local gh = find_executable("gh")
-	if not gh then
-		deferred_error(done, "GitHub CLI (gh) was not found")
+-- Whether commit `sha` is in this checkout.
+local function present(project, sha, done)
+	git(project.path, { "cat-file", "-e", sha .. "^{commit}" }, function(result, err, cx)
+		if not result then done(nil, err, cx); return end
+		done(result.status == 0, nil, cx)
+	end)
+end
+
+-- A commit id from an API response: hex only, so it stays one argv word.
+local function commit_sha(value)
+	if type(value) ~= "string" then return nil end
+	local text: string = value
+	if string.match(text, "^%x%x+$") then return text end
+	return nil
+end
+
+-- The pull request's two commits, fetched from origin when this checkout lacks
+-- them. Only the named branches come down, into FETCH_HEAD: no ref and no
+-- working file changes.
+local function ensure_commits(project, base, head, source, target, done)
+	if type(source) ~= "string" or source == "" or string.find(source, "[%c:]")
+		or type(target) ~= "string" or target == "" or string.find(target, "[%c:]") then
+		budget.later("antcode branches", 0, function(cx)
+			done(nil, "AntCode returned no usable branches for this pull request.", cx)
+		end)
 		return
 	end
-	git(project.path, { "remote", "get-url", "origin" }, function(remote, err, cx)
-		if not remote then done(nil, err, cx); return end
-		local owner, name = github_repo(output_line(remote.stdout))
-		if remote.status ~= 0 or not owner then done(nil, "origin is not a GitHub repository", cx); return end
-		local repo = owner .. "/" .. name
-		run({ gh, "pr", "view", tostring(number), "--repo", repo, "--json", SNAPSHOT_FIELDS }, function(result, run_err, next_cx)
+	present(project, base, function(hasBase, baseErr, baseCx)
+		if hasBase == nil then done(nil, baseErr, baseCx); return end
+		present(project, head, function(hasHead, headErr, headCx)
+			if hasHead == nil then done(nil, headErr, headCx); return end
+			if hasBase and hasHead then done(true, nil, headCx); return end
+			local function check()
+				present(project, base, function(baseFound, baseFindErr, baseFindCx)
+					if baseFound == nil then done(nil, baseFindErr, baseFindCx); return end
+					present(project, head, function(headFound, headFindErr, headFindCx)
+						if headFound == nil then done(nil, headFindErr, headFindCx); return end
+						if not (baseFound and headFound) then
+							done(nil, "The pull request's commits are not in this checkout yet. Fetch the repository and try again.", headFindCx)
+							return
+						end
+						done(true, nil, headFindCx)
+					end)
+				end)
+			end
+			git(project.path, {
+				"fetch", "--no-tags", "--quiet", "origin",
+				"refs/heads/" .. source, "refs/heads/" .. target,
+			}, function(result, fetchErr, fetchCx)
+				if not result then done(nil, fetchErr, fetchCx); return end
+				if result.status == 0 then check(); return end
+				-- A merged pull request's branch is often deleted; its commits
+				-- are then reachable from the target branch alone.
+				git(project.path, { "fetch", "--no-tags", "--quiet", "origin", "refs/heads/" .. target }, function(retry, retryErr, retryCx)
+					if not retry then done(nil, retryErr, retryCx); return end
+					if retry.status ~= 0 then
+						done(nil, command_error("Couldn't fetch the pull request's branches", result), retryCx)
+						return
+					end
+					check()
+				end, FETCH_TIMEOUT_MS)
+			end, FETCH_TIMEOUT_MS)
+		end)
+	end)
+end
+
+-- One pull request's metadata from AntCode, in the same shape as `gh pr view`:
+-- the two commits come from its newest version, the changed files from a local
+-- diff of them. Read-only. done(meta with .repo, .forge and .host, err, cx)
+local function antcode_meta(project, path, number, done)
+	antcode.project(path, function(id, err, cx)
+		if not id then done(nil, err, cx); return end
+		local root = "/projects/" .. id .. "/merge_requests"
+		antcode.get(root .. "?iid=" .. tostring(number) .. "&state=all", function(list, listErr, listCx)
+			if listErr then done(nil, listErr, listCx); return end
+			local pr
+			for _, candidate in (if type(list) == "table" then list else {}) do
+				if type(candidate) == "table" and candidate.iid == number then
+					pr = candidate
+					break
+				end
+			end
+			if not pr then done(nil, "Couldn't find pull request #" .. tostring(number) .. ".", listCx); return end
+			if type(pr.id) ~= "number" then done(nil, "AntCode returned no pull request id.", listCx); return end
+			antcode.get(root .. "/" .. pr.id .. "/versions", function(versions, versionsErr, versionsCx)
+				if versionsErr then done(nil, versionsErr, versionsCx); return end
+				local version = if type(versions) == "table" then versions[1] else nil
+				local base = if type(version) == "table" then commit_sha(version.base_commit_sha) else nil
+				local head = if type(version) == "table" then commit_sha(version.head_commit_sha) else nil
+				if not base or not head then
+					done(nil, "AntCode returned no commit ids for pull request #" .. tostring(number) .. ".", versionsCx)
+					return
+				end
+				ensure_commits(project, base, head, pr.source_branch, pr.target_branch, function(ok, commitErr, commitCx)
+					if not ok then done(nil, commitErr, commitCx); return end
+					git(project.path, { "diff", "--numstat", base, head }, function(diff, diffErr, diffCx)
+						if not diff then done(nil, diffErr, diffCx); return end
+						if diff.status ~= 0 then done(nil, command_error("Cannot read the pull request's diff", diff), diffCx); return end
+						local files = {}
+						for added, deleted, file in string.gmatch(diff.stdout, "([%d%-]+)\t([%d%-]+)\t([^\n]+)\n?") do
+							table.insert(files, {
+								path = file, additions = tonumber(added) or 0, deletions = tonumber(deleted) or 0,
+							})
+						end
+						done({
+							number = pr.iid, title = if type(pr.title) == "string" then pr.title else "",
+							body = if type(pr.description) == "string" then pr.description else "",
+							url = if type(pr.web_url) == "string" then pr.web_url else "",
+							state = if pr.state == "merged" then "MERGED" elseif pr.state == "closed" then "CLOSED" else "OPEN",
+							baseRefName = pr.target_branch, baseRefOid = base,
+							headRefName = pr.source_branch, headRefOid = head,
+							author = if type(pr.author) == "table" and type(pr.author.username) == "string" then { login = pr.author.username } else nil,
+							files = files, repo = path, forge = "antcode", host = antcode.HOST,
+						}, nil, diffCx)
+					end)
+				end)
+			end)
+		end)
+	end)
+end
+
+-- Reads one pull request's metadata straight from its forge (so merged PRs
+-- whose branch was deleted still work). Read-only. done(meta with .repo,
+-- .forge and .host, err, cx)
+function M.pull_request_meta(project, number, done)
+	origin(project, function(found, err, cx)
+		if not found then done(nil, err, cx); return end
+		if found.forge == "antcode" then antcode_meta(project, found.path, number, done); return end
+		if found.forge ~= "github" then done(nil, NOT_A_FORGE, cx); return end
+		local gh = find_executable("gh")
+		if not gh then done(nil, "GitHub CLI (gh) was not found", cx); return end
+		run({ gh, "pr", "view", tostring(number), "--repo", found.repo, "--json", SNAPSHOT_FIELDS }, function(result, run_err, next_cx)
 			if not result then done(nil, run_err, next_cx); return end
 			if result.status ~= 0 then done(nil, command_error("GitHub lookup failed", result), next_cx); return end
 			local ok, meta = pcall(tern.json.decode, result.stdout)
@@ -1007,7 +1291,7 @@ function M.pull_request_meta(project, number, done)
 				done(nil, "GitHub returned an unexpected response", next_cx)
 				return
 			end
-			meta.repo = repo
+			meta.repo, meta.forge, meta.host = found.repo, "github", "github.com"
 			done(meta, nil, next_cx)
 		end)
 	end)
@@ -1015,18 +1299,49 @@ end
 
 -- Writes the pull request's complete diff to `path` without passing it through
 -- Lua, which a large diff would make slow. Read-only. done(true, err, cx)
-function M.pull_request_diff(repo, number, path, done)
+function M.pull_request_diff(project, meta, path, done)
+	if type(meta) ~= "table" then
+		deferred_error(done, "No pull request to read.")
+		return
+	end
+	if meta.forge == "antcode" then
+		local base, head = commit_sha(meta.baseRefOid), commit_sha(meta.headRefOid)
+		if not base or not head then
+			deferred_error(done, "AntCode returned no commit ids for this pull request.")
+			return
+		end
+		ensure_commits(project, base, head, meta.headRefName, meta.baseRefName, function(ok, err, cx)
+			if not ok then done(nil, err, cx); return end
+			-- Arguments arrive as $0..$4, never as shell text.
+			run({ "/bin/bash", "-c", '"$0" --no-optional-locks -C "$1" diff "$2" "$3" > "$4"', "git", project.path, base, head, path },
+				function(result, diffErr, diffCx)
+					if not result then done(nil, diffErr, diffCx); return end
+					if result.status ~= 0 then done(nil, command_error("AntCode diff failed", result), diffCx); return end
+					done(true, nil, diffCx)
+				end)
+		end)
+		return
+	end
 	local gh = find_executable("gh")
 	if not gh then
 		deferred_error(done, "GitHub CLI (gh) was not found")
 		return
 	end
+	if type(meta.repo) ~= "string" or type(meta.number) ~= "number" then
+		deferred_error(done, "No GitHub pull request to read.")
+		return
+	end
 	-- Arguments arrive as $0..$3, never as shell text.
-	run({ "/bin/bash", "-c", '"$0" pr diff "$1" --repo "$2" > "$3"', gh, tostring(number), repo, path }, function(result, err, cx)
+	run({ "/bin/bash", "-c", '"$0" pr diff "$1" --repo "$2" > "$3"', gh, tostring(meta.number), meta.repo, path }, function(result, err, cx)
 		if not result then done(nil, err, cx); return end
 		if result.status ~= 0 then done(nil, command_error("GitHub diff failed", result), cx); return end
 		done(true, nil, cx)
 	end)
+end
+
+-- The AntCode user the token belongs to, for Settings. done(username, err, cx).
+function M.antcode_whoami(done)
+	antcode.whoami(done)
 end
 
 -- The workspace the Linear CLI (`linear`) is signed in to, so ticket links work

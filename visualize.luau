@@ -40,20 +40,33 @@ local function output(result)
 	return tail((result.stdout or "") .. "\n" .. (result.stderr or ""), 60)
 end
 
--- Where the PR came from, filled in from GitHub rather than left to omp.
+-- Where the PR came from, filled in from its forge rather than left to omp.
 local function provenance(meta)
-	local owner, name = string.match(meta.repo, "^([^/]+)/(.+)$")
+	local owner, name = string.match(meta.repo or "", "^([^/]+)/(.+)$")
 	return tern.json.encode({
-		repo = { owner = owner, name = name, host = "github.com" },
+		repo = { owner = owner, name = name, host = meta.host or "github.com" },
 		base = { sha = meta.baseRefOid, ref = meta.baseRefName },
 		head = { sha = meta.headRefOid, ref = meta.headRefName },
 		pullRequest = { number = meta.number, title = meta.title, url = meta.url },
 	})
 end
 
+local function forge_name(meta)
+	return if meta.forge == "antcode" then "AntCode" else "GitHub"
+end
+
+-- The label for the ticket a branch names, from the link's host.
+local function ticket_label(url)
+	local host = string.lower(string.match(url or "", "^%a+://([^/]+)") or "")
+	if string.find(host, "notion.", 1, true) then return "Notion ticket" end
+	if string.find(host, "linear.app", 1, true) then return "Linear ticket" end
+	return "Ticket"
+end
+
 local function prompt(meta, work, worktree, ticketUrl, failure)
+	local forge = forge_name(meta)
 	local lines = {
-		"Draw GitHub pull request #" .. tostring(meta.number) .. " (" .. meta.url .. ") as a PR Lens graph document, to help a reviewer understand it.",
+		"Draw " .. forge .. " pull request #" .. tostring(meta.number) .. " (" .. meta.url .. ") as a PR Lens graph document, to help a reviewer understand it.",
 		"This is a read-only preview shown on a local page: nothing is published, and your tools can only read files.",
 		"",
 		"Follow the PR Lens skill's rules for the document, not its CLI steps: Overseer validates and renders it for you.",
@@ -61,12 +74,12 @@ local function prompt(meta, work, worktree, ticketUrl, failure)
 		"- The document, field by field: " .. SKILL .. "/references/graph-document.md",
 		"- A complete valid document to copy the shape of: " .. SKILL .. "/references/example.graph.json",
 		"",
-		"The pull request, fetched from GitHub:",
+		"The pull request, fetched from " .. forge .. ":",
 		"- Metadata (title, body, branches, author, changed files with additions and deletions): " .. work .. "/pr.json",
 		"- Complete diff: " .. work .. "/pr.diff",
 		"- Your working directory is a checkout of this repository on branch " .. (worktree.branch or "(detached)")
 			.. ". Read surrounding code for the unchanged neighbours the diff touches; it may not match the PR's head exactly.",
-		if ticketUrl then "- Linear ticket: " .. ticketUrl else "",
+		if ticketUrl then "- " .. ticket_label(ticketUrl) .. ": " .. ticketUrl else "",
 		"",
 		"Use \"schemaVersion\": \"" .. SCHEMA_VERSION .. "\", \"kind\": \"graph\", and exactly this provenance: " .. provenance(meta),
 		"Take stats.filesChanged, additions and deletions from pr.json. Write a walkthrough unless the change is trivial.",
@@ -162,8 +175,8 @@ local function page(meta, out, ticketUrl)
 		"<!doctype html><html><head><meta charset=\"utf-8\"><title>PR #" .. tostring(meta.number) .. " · PR Lens</title>",
 		"<style>" .. STYLE .. "</style></head><body><main>",
 		"<h1>#" .. tostring(meta.number) .. " · " .. esc(meta.title) .. "</h1>",
-		'<p class="meta"><a href="' .. esc(meta.url) .. '">Open on GitHub</a>'
-			.. (if ticketUrl then ' · <a href="' .. esc(ticketUrl) .. '">Linear ticket</a>' else "")
+		'<p class="meta"><a href="' .. esc(meta.url) .. '">Open on ' .. forge_name(meta) .. '</a>'
+			.. (if ticketUrl then ' · <a href="' .. esc(ticketUrl) .. '">' .. ticket_label(ticketUrl) .. '</a>' else "")
 			.. " · " .. esc(meta.headRefName) .. " → " .. esc(meta.baseRefName) .. "</p>",
 	}
 	if graph.summary then table.insert(html, '<p class="summary">' .. esc(graph.summary) .. "</p>") end
@@ -300,7 +313,7 @@ function M.diagrams(project, worktree, number, ticketUrl, progress, done)
 		end
 
 		progress("Fetching the pull request's diff…", cx)
-		wt.pull_request_diff(meta.repo, number, work .. "/pr.diff", guarded(3, function(ok, diffErr, diffCx)
+		wt.pull_request_diff(project, meta, work .. "/pr.diff", guarded(3, function(ok, diffErr, diffCx)
 			if not ok then fail(diffErr, diffCx); return end
 			draft(1, nil, diffCx)
 		end))

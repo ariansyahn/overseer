@@ -14,7 +14,7 @@ target=$4
 option=$5
 receipt=$6
 case "$mode" in
-    create|switch|pull-request) label='Worktree creation' ;;
+    create|switch|pull-request|antcode-pr) label='Worktree creation' ;;
     remove|force-remove|remove-with-branch|force-remove-with-branch) label='Worktree removal' ;;
     *) printf 'Unknown operation: %s\n' "$mode" >&2; exit 64 ;;
 esac
@@ -130,12 +130,26 @@ switch_pull_request() {
     "$wt" -C "$repo" switch --no-cd "pr:$target"
 }
 
+# An AntCode pull request: fetch only its branch into a remote-tracking ref,
+# then open it like an existing branch that tracks that ref. Never wt switch
+# pr: — AntCode has no pull-request refs.
+switch_antcode_pull_request() {
+    if ! git -C "$repo" check-ref-format --branch "$target" >/dev/null 2>&1; then
+        printf 'Refusing an invalid branch name: %s\n' "$target" >&2
+        return 64
+    fi
+    git -C "$repo" fetch --no-tags origin "refs/heads/$target:refs/remotes/origin/$target" || return 1
+    option="origin/$target"
+    switch_branch
+}
+
 # No pipeline, substitution, redirection, backgrounding, --yes or --no-hooks:
 # project/user hooks see the original terminal and retain approval prompts.
 case "$mode" in
     create) "$wt" -C "$repo" switch --create --base "$option" --no-cd "$target" ;;
     switch) switch_branch ;;
     pull-request) switch_pull_request ;;
+    antcode-pr) switch_antcode_pull_request ;;
     remove) remove_worktree no yes ;;
     force-remove) remove_worktree yes yes ;;
     remove-with-branch) remove_worktree no no ;;
