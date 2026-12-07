@@ -11,6 +11,11 @@ What changed in each Overseer release, newest first. Settings › Help & Diagnos
 - **Settings › Integrations › AntCode** shows whether the token works and whose it is; **Connect** writes it from a hidden prompt in a terminal
 - Carly's `ticket_worktree` takes Notion ids too; the agent reads the Notion ticket before it starts
 
+### Fixed
+
+- **Visualize PR** works when omp was installed with `bun install -g`: the PR Lens CLI now runs with the `bun` beside omp. Before, `omp x --bun` failed with `unknown flag: --bun`, and every run ended as "still fails validation"
+- A failed **Visualize PR** shows its real error. Before, cleanup raised "No such file or directory" and hid it
+
 ### Changed
 
 - Updates come from `github.com/ariansyahn/overseer`
