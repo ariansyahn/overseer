@@ -248,9 +248,11 @@ function M.diagrams(project, worktree, number, ticketUrl, progress, done)
 		if not omp then done(nil, "omp was not found", cx, meta); return end
 		out, work = root .. "/" .. key, root .. "/" .. key .. ".work"
 		tern.fs.mkdir(work)
+		-- `out` exists only once rendering starts; a removal that raises here
+		-- would hide the real failure behind "No such file or directory".
 		local function fail(text, failCx)
-			tern.fs.remove(work)
-			tern.fs.remove(out)
+			pcall(tern.fs.remove, work)
+			pcall(tern.fs.remove, out)
 			done(nil, text, failCx, meta)
 		end
 		tern.fs.write(work .. "/pr.json", tern.json.encode(meta))
