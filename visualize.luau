@@ -114,15 +114,13 @@ end
 -- BUN_BE_BUN=1 makes it behave as the `bun` CLI, so `omp x --bun <package>`
 -- fetches and runs the CLI without Node.js or a separate Bun. `--bun` ignores
 -- the CLI's `#!/usr/bin/env node` shebang. An omp installed with `bun install
--- -g` is a `#!/usr/bin/env bun` script instead, which would take `x --bun` as
--- its own flags, so then the `bun` beside it (or on PATH) runs the CLI.
+-- -g` is a `#!/usr/bin/env bun` script instead (a symlink in Bun's bin folder,
+-- beside `bun` itself), which would take `x --bun` as its own flags, so then
+-- that `bun` runs the CLI. tern.fs.read can't tell: it refuses symlinks and
+-- files larger than max_bytes.
 local function cliCommand(omp)
-	local ok, head = pcall(tern.fs.read, omp, 2)
-	if ok and head == "#!" then
-		local bun = directory(omp) .. "/bun"
-		if not tern.fs.exists(bun) then bun = wt.find_executable("bun") end
-		if bun then return { bun, "x", "--bun", CLI }, {} end
-	end
+	local bun = directory(omp) .. "/bun"
+	if tern.fs.exists(bun) then return { bun, "x", "--bun", CLI }, {} end
 	return { omp, "x", "--bun", CLI }, { BUN_BE_BUN = "1" }
 end
 
